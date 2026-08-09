@@ -87,6 +87,100 @@ public static class FileSystemHelper
     }
 
     /// <summary>
+    /// Resolves the fully canonical path of an existing file or directory, following
+    /// every symbolic link (including intermediate path components) to its final target.
+    /// </summary>
+    /// <param name="path">The path to resolve.</param>
+    /// <returns>
+    /// The fully resolved path, or <c>null</c> if the path does not exist, is empty, or the
+    /// filesystem does not support link resolution (e.g., exFAT).
+    /// </returns>
+    public static string? GetResolvedPath(string? path)
+    {
+        if (string.IsNullOrEmpty(path) || OperatingSystem.IsWindows())
+        {
+            return null;
+        }
+
+        try
+        {
+            return ResolveComponents(Path.GetFullPath(path));
+        }
+        catch (Exception)
+        {
+            // Missing permissions, invalid path, or filesystem does not support links.
+            return null;
+        }
+    }
+
+    private static string? ResolveComponents(string path)
+    {
+        FileSystemInfo leaf = new FileInfo(path);
+        if (!leaf.Exists)
+        {
+            leaf = new DirectoryInfo(path);
+        }
+
+        if (!leaf.Exists)
+        {
+            return null;
+        }
+
+        // Resolve the leaf component if it is itself a symlink. Note that this only
+        // follows the link chain of the leaf, so any symlinks in the parent path are
+        // handled by the recursive walk below.
+        FileSystemInfo? resolvedLeaf = null;
+        try
+        {
+            resolvedLeaf = leaf.ResolveLinkTarget(returnFinalTarget: true);
+        }
+        catch (IOException)
+        {
+            // Filesystem doesn't support links (e.g., exFAT).
+        }
+
+        var effectiveLeaf = resolvedLeaf?.FullName ?? leaf.FullName;
+
+        var parent = Directory.GetParent(effectiveLeaf);
+        if (parent is null)
+        {
+            // Root of the filesystem.
+            return effectiveLeaf;
+        }
+
+        var resolvedParent = ResolveComponents(parent.FullName);
+        if (resolvedParent is null)
+        {
+            return null;
+        }
+
+        return Path.Combine(resolvedParent, Path.GetFileName(effectiveLeaf));
+    }
+
+    /// <summary>
+    /// Determines whether two paths point to the same physical file or directory after
+    /// resolving all symbolic links in both paths.
+    /// </summary>
+    /// <param name="pathA">The first path.</param>
+    /// <param name="pathB">The second path.</param>
+    /// <returns>
+    /// <c>true</c> if both paths resolve to the same physical location (or resolve to the
+    /// same raw path when a path cannot be resolved); otherwise, <c>false</c>.
+    /// </returns>
+    public static bool ResolvesToSamePath(string? pathA, string? pathB)
+    {
+        if (string.IsNullOrEmpty(pathA) || string.IsNullOrEmpty(pathB))
+        {
+            return false;
+        }
+
+        var resolvedA = GetResolvedPath(pathA) ?? pathA;
+        var resolvedB = GetResolvedPath(pathB) ?? pathB;
+
+        return string.Equals(resolvedA, resolvedB, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Gets the target of the specified file link.
     /// </summary>
     /// <remarks>

@@ -23,6 +23,7 @@ using MediaBrowser.Controller.Configuration;
 using MediaBrowser.Controller.Dto;
 using MediaBrowser.Controller.Entities.Audio;
 using MediaBrowser.Controller.Entities.Movies;
+using MediaBrowser.Controller.IO;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.LibraryTaskScheduler;
 using MediaBrowser.Controller.Providers;
@@ -362,6 +363,16 @@ namespace MediaBrowser.Controller.Entities
                     throw new InvalidOperationException("Recursive datastructure detected abort processing this item.");
                 }
 
+                // The id-based check above walks parents by id, which is derived from the (ever
+                // growing) path of a symlinked folder. A symlink pointing at one of its own
+                // ancestors therefore produces a new id at every recursion level and escapes that
+                // check, so the recursive scan would descend into the same physical directory
+                // forever. Compare canonical resolved paths to catch those symlink-induced loops.
+                if (GetParents().Any(p => !string.IsNullOrEmpty(p.Path) && FileSystemHelper.ResolvesToSamePath(p.Path, Path)))
+                {
+                    throw new InvalidOperationException("Recursive datastructure detected abort processing this item.");
+                }
+
                 await ValidateChildrenInternal2(progress, recursive, refreshChildMetadata, allowRemoveRoot, refreshOptions, directoryService, cancellationToken).ConfigureAwait(false);
             }
             finally
@@ -498,6 +509,22 @@ namespace MediaBrowser.Controller.Entities
                         staleItem.SetParent(null);
                         LibraryManager.DeleteItem(staleItem, new DeleteOptions { DeleteFileLocation = false }, this, false);
                         actuallyRemoved.Add(staleItem);
+                    }
+
+                    // If the item id already exists in the repository but not among this folder's
+                    // children, the child path is a symlink (or other alias) that resolves to media
+                    // that has already been indexed elsewhere. Skipping it prevents duplicate items.
+                    if (!string.IsNullOrEmpty(child.Path)
+                        && LibraryManager.GetItemById(child.Id) is BaseItem existingItem
+                        && !string.IsNullOrEmpty(existingItem.Path)
+                        && !string.Equals(existingItem.Path, child.Path, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                        && FileSystemHelper.ResolvesToSamePath(existingItem.Path, child.Path))
+                    {
+                        Logger.LogInformation(
+                            "Skipping {Path}: resolves to the same media as already indexed item {ExistingPath}",
+                            child.Path,
+                            existingItem.Path);
+                        continue;
                     }
 
                     // Brand new item - needs to be added

@@ -789,6 +789,13 @@ namespace Emby.Server.Implementations.Library
             ArgumentException.ThrowIfNullOrEmpty(key);
             ArgumentNullException.ThrowIfNull(type);
 
+            // Canonicalize the path by resolving symbolic links so that a path reached
+            // through a symlink and the real path to the same media produce the same id.
+            // This prevents the same physical file/directory from being indexed twice
+            // (e.g. symlinked "collections" folders) and lets the scan-time cycle guard
+            // in Folder.ValidateChildrenInternal detect ancestor symlink loops.
+            key = FileSystemHelper.GetResolvedPath(key) ?? key;
+
             string programDataPath = _configurationManager.ApplicationPaths.ProgramDataPath;
             if (key.StartsWith(programDataPath, StringComparison.Ordinal))
             {
